@@ -35,6 +35,15 @@ import type {
   ValidationResult,
 } from "./types";
 import { ERROR_CODES } from "./types";
+
+const ERROR_MESSAGES: Record<string, string> = {
+  [ERROR_CODES.PRICE_CALC_FAILED]: "Nie udało się obliczyć ceny. Spróbuj zmienić opcje.",
+  [ERROR_CODES.NETWORK_TIMEOUT]: "Serwer nie odpowiada. Sprawdź swoje połączenie.",
+  [ERROR_CODES.VALIDATION_CONFLICT]: "Wybrane opcje są ze sobą sprzeczne.",
+  [ERROR_CODES.DEPENDENCY_MISSING]: "Ta opcja wymaga zaznaczenia innego elementu.",
+  [ERROR_CODES.INVALID_QUANTITY]: "Nieprawidłowa ilość produktów.",
+  [ERROR_CODES.UNKNOWN]: "Wystąpił nieoczekiwany błąd. Spróbuj ponownie później.",
+};
 import { usePriceCalculation } from "../../hooks/usePriceCalculation";
 import {
   validateConfiguration,
@@ -208,6 +217,8 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
 
     window.addEventListener("resize", handleResize);
     handleResize();
+
+    return () => window.removeEventListener("resize", handleResize);
   }, []);
 
   useEffect(() => {
@@ -299,22 +310,22 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
 
       const option = product.options.find((o) => o.id === optionId);
       if (option) {
-        const dependentAddOns = product.addOns.filter(
-          (a) => a.dependsOn?.optionId === optionId,
-        );
+        setSelectedAddOns((prev) => {
+          return prev.filter(addOnId => {
+            const addOn = product.addOns.find(a => a.id === addOnId);
+            if (!addOn || !addOn.dependsOn) return true;
 
-        for (const addOn of dependentAddOns) {
-          if (addOn.dependsOn && value !== addOn.dependsOn.requiredValue) {
-            const index = selectedAddOns.indexOf(addOn.id);
-            if (index > -1) {
-              selectedAddOns.splice(index, 1);
-              setSelectedAddOns(selectedAddOns);
+            if (addOn.dependsOn.optionId === optionId) {
+              return value === addOn.dependsOn.requiredValue;
             }
-          }
-        }
+
+            const mockSelections = { ...selections, [optionId]: value };
+            return isAddOnAvailable(addOn, mockSelections);
+          });
+        });
       }
     },
-    [product.options, product.addOns, selectedAddOns],
+    [product.options, product.addOns, selections],
   );
 
   const handleAddOnToggle = useCallback(
@@ -442,6 +453,30 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
     setIsDirty(false);
   }, [product]);
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        handleQuickAdd();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleQuickAdd]);
+
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isDirty]);
+
   // -------------------------------------------------------------------------
   // Render Helpers
   // -------------------------------------------------------------------------
@@ -493,17 +528,24 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
           role="radiogroup"
           aria-label={option.name}
         >
-          {option.choices?.map((choice, index) => (
+          {option.choices?.map((choice) => (
             <div
-              key={index}
+              key={choice.id}
               className={`color-swatch ${currentValue === choice.value ? "selected" : ""}`}
               style={{ backgroundColor: choice.colorHex }}
               onClick={() =>
                 !readOnly && handleOptionChange(option.id, choice.value)
               }
+              onKeyDown={(e) => {
+                if (!readOnly && (e.key === "Enter" || e.key === " ")) {
+                  e.preventDefault();
+                  handleOptionChange(option.id, choice.value);
+                }
+              }}
               title={choice.label}
               role="radio"
               aria-checked={currentValue === choice.value}
+              tabIndex={readOnly ? -1 : 0}
             />
           ))}
         </div>
@@ -615,7 +657,7 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
 
     return (
       <div
-        key={addOn.name}
+        key={addOn.id}
         className={`addon-item ${isSelected ? "selected" : ""} ${!isAvailable ? "disabled" : ""}`}
         onClick={() => !readOnly && isAvailable && handleAddOnToggle(addOn.id)}
       >
@@ -623,7 +665,7 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
           type="checkbox"
           className="addon-checkbox"
           checked={isSelected}
-          onChange={() => {}}
+          onChange={() => { }}
           disabled={readOnly || !isAvailable}
         />
         <div className="addon-info">
@@ -633,13 +675,13 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
             {!isAvailable && addOn.dependsOn && (
               <span style={{ color: "#e74c3c" }}>
                 {" "}
-                (Requires {addOn.dependsOn.optionId})
+                (Requires: {addOn.dependsOn?.optionId})
               </span>
             )}
           </div>
         </div>
         <div className="addon-price">
-          +{formatPrice(addOn.price, product.currency)}
+          +{formatPrice(addOn?.price || 0, product.currency)}
         </div>
       </div>
     );
@@ -655,10 +697,10 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
           <span>{formatPrice(price.basePrice, product.currency)}</span>
         </div>
 
-        {price.optionModifiers.map((mod, i) => {
+        {price.optionModifiers.map((mod) => {
           const option = product.options.find((o) => o.id === mod.optionId);
           return (
-            <div className="price-line" key={i}>
+            <div className="price-line" key={mod.optionId}>
               <span>{option?.name || mod.optionId}</span>
               <span>
                 {mod.amount >= 0 ? "+" : ""}
@@ -668,12 +710,12 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
           );
         })}
 
-        {price.addOnCosts.map((cost, i) => {
+        {price.addOnCosts.map((cost) => {
           const addOn = product.addOns.find((a) => a.id === cost.addOnId);
           return (
-            <div className="price-line" key={i}>
+            <div className="price-line" key={cost.addOnId}>
               <span>{addOn?.name || cost.addOnId}</span>
-              <span>+{formatPrice(cost.amount, product.currency)}</span>
+              <span>+{formatPrice(cost.amount || 0, product.currency)}</span>
             </div>
           );
         })}
@@ -877,8 +919,8 @@ export const ProductConfigurator: React.FC<ProductConfiguratorProps> = ({
 
       {(error || priceError) && (
         <div className="error-message">
-          <div>Something went wrong. Please try again.</div>
-          <div className="error-code">Error: {error || priceError}</div>
+          <div>{ERROR_MESSAGES[error || priceError || ""] || "Coś poszło nie tak. Spróbuj ponownie."}</div>
+          <div className="error-code">Kod błędu: {error || priceError}</div>
         </div>
       )}
 
