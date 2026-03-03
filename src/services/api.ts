@@ -27,9 +27,10 @@ let requestCounter = 0;
  */
 export async function calculatePrice(
   config: Configuration,
-  product: Product
+  product: Product,
+  timestamp?: number
 ): Promise<PriceResponse> {
-  const requestId = ++requestCounter;
+  const requestId = timestamp || ++requestCounter;
 
   // Simulate variable network latency (this is intentional for the race condition bug)
   // Sometimes fast, sometimes slow - creates out-of-order responses
@@ -222,7 +223,9 @@ export function encodeConfigurationToUrl(config: Configuration): string {
     q: config.quantity,
   });
 
-  return btoa(data);
+  // Use encodeURIComponent to handle non-ASCII characters before btoa
+  const encoded = btoa(encodeURIComponent(data));
+  return encoded;
 }
 
 /**
@@ -230,7 +233,7 @@ export function encodeConfigurationToUrl(config: Configuration): string {
  */
 export function decodeConfigurationFromUrl(encoded: string): Partial<Configuration> | null {
   try {
-    const data = JSON.parse(atob(encoded));
+    const data = JSON.parse(decodeURIComponent(atob(encoded)));
     return {
       selections: data.s || {},
       addOns: data.a || [],

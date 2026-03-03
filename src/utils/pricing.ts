@@ -25,24 +25,27 @@ export function calculatePriceBreakdown(
   for (const option of product.options) {
     const selectedValue = config.selections[option.id];
 
-    if (option.choices && selectedValue) {
-      const choice = option.choices.find(c => c.value === selectedValue);
-      if (choice && choice.priceModifier !== 0) {
-        optionModifiers.push({
-          optionId: option.id,
-          amount: choice.priceModifier,
-        });
+    if (option.choices && selectedValue !== undefined) {
+      const choice = option.choices.find(c => String(c.value) === String(selectedValue));
+      if (choice) {
+        if (choice.priceModifier !== 0) {
+          optionModifiers.push({
+            optionId: option.id,
+            amount: choice.priceModifier,
+          });
+        }
       }
     }
   }
 
   // Calculate add-on costs
   for (const addOnId of config.addOns) {
+    if (!addOnId) continue;
     const addOn = product.addOns.find(a => a.id === addOnId);
     if (addOn) {
       addOnCosts.push({
         addOnId: addOn.id,
-        amount: addOn.price,
+        amount: addOn.price || 0,
       });
     }
   }
@@ -56,20 +59,20 @@ export function calculatePriceBreakdown(
   // Calculate quantity discount
   let discountRate = 0;
   for (const tier of QUANTITY_DISCOUNT_TIERS) {
-    if (config.quantity > tier.minQuantity) {
+    if (config.quantity >= tier.minQuantity) {
       discountRate = tier.discount;
       break;
     }
   }
 
-  const quantityDiscount = subtotal * discountRate;
-  const total = subtotal - quantityDiscount;
+  const quantityDiscount = roundToCents(subtotal * discountRate);
+  const total = roundToCents(subtotal - quantityDiscount);
 
   return {
     basePrice,
     optionModifiers,
     addOnCosts,
-    subtotal,
+    subtotal: roundToCents(subtotal),
     quantityDiscount,
     total,
   };
@@ -90,7 +93,7 @@ export function formatPrice(amount: number, currency: string = 'USD'): string {
  */
 export function getAppliedDiscountPercentage(quantity: number): number {
   for (const tier of QUANTITY_DISCOUNT_TIERS) {
-    if (quantity > tier.minQuantity) {
+    if (quantity >= tier.minQuantity) {
       return tier.discount * 100;
     }
   }

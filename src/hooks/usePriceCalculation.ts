@@ -42,11 +42,15 @@ export function usePriceCalculation(
     latestRequestRef.current = requestTime;
 
     try {
-      const response: PriceResponse = await calculatePrice(config, product);
+      const response: PriceResponse = await calculatePrice(config, product, requestTime);
 
       if (response.timestamp >= latestRequestRef.current) {
+        console.log(`[Price] Received latest response (#${response.timestamp})`);
         setPrice(response.breakdown);
         setFormattedTotal(response.formattedTotal);
+        setError(null);
+      } else {
+        console.warn(`[Price] Ignored out-of-order response (received #${response.timestamp}, current #${latestRequestRef.current})`);
       }
 
     } catch {
@@ -56,14 +60,57 @@ export function usePriceCalculation(
         setPrice(null);
       }
     } finally {
-      setIsLoading(false);
+      if (requestTime === latestRequestRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [config, product]);
 
   // Fetch price when config changes
   useEffect(() => {
-    fetchPrice();
-  }, [config?.selections, config?.addOns, config?.quantity]);
+    let isCancelled = false;
+
+    const executeFetch = async () => {
+      if (!config) {
+        setPrice(null);
+        setFormattedTotal('$0.00');
+        return;
+      }
+
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const requestTime = Date.now();
+        const response: PriceResponse = await calculatePrice(config, product, requestTime);
+
+        if (!isCancelled) {
+          console.log(`[Price] Accepted result for request: ${response.timestamp}`);
+          setPrice(response.breakdown);
+          setFormattedTotal(response.formattedTotal);
+          setError(null);
+        } else {
+          console.warn(`[Price] Ignored stale result: ${response.timestamp}`);
+        }
+      } catch (err) {
+        if (!isCancelled) {
+          setError('ERR_PRICE_CALC_FAILED');
+          setPrice(null);
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    executeFetch();
+
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [config?.selections, config?.addOns, config?.quantity, product]);
 
   return {
     price,
@@ -88,7 +135,7 @@ export function useDebouncedPriceCalculation(
   const [error, setError] = useState<string | null>(null);
 
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const latestRequestRef = useRef<number>(0);
   const configRef = useRef(config);
 
   useEffect(() => {
@@ -106,16 +153,32 @@ export function useDebouncedPriceCalculation(
 
     setIsLoading(true);
 
+    const requestTime = Date.now();
+    latestRequestRef.current = requestTime;
+
     timeoutRef.current = setTimeout(async () => {
       try {
-        const response = await calculatePrice(configRef.current!, product);
-        setPrice(response.breakdown);
-        setFormattedTotal(response.formattedTotal);
-        setError(null);
+        console.log(`[Price-Debounced] Executing debounced price fetch for config:`, configRef.current);
+        const response = await calculatePrice(configRef.current!, product, requestTime);
+
+        if (response.timestamp >= latestRequestRef.current) {
+          console.log(`[Price-Debounced] Received latest response (#${response.timestamp})`);
+          setPrice(response.breakdown);
+          setFormattedTotal(response.formattedTotal);
+          setError(null);
+        } else {
+          console.warn(`[Price-Debounced] Ignored out-of-order response (received #${response.timestamp}, current #${latestRequestRef.current})`);
+        }
       } catch {
-        setError('ERR_PRICE_CALC_FAILED');
+        if (requestTime === latestRequestRef.current) {
+          console.error(`[Price-Debounced] Error fetching price for config:`, configRef.current);
+          setError('ERR_PRICE_CALC_FAILED');
+          setPrice(null);
+        }
       } finally {
-        setIsLoading(false);
+        if (requestTime === latestRequestRef.current) {
+          setIsLoading(false);
+        }
       }
     }, delay);
 
